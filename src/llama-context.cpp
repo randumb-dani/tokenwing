@@ -959,6 +959,7 @@ llama_context::llama_context(
                     wv_dir = meta_buf;
                 }
             }
+            wv_dir = llama_wv_fastpath::resolve_model_dir(wv_dir, model.source_path);
             if (!wv_dir.empty() && llama_wv_fastpath::is_qwen4_wv_dir(wv_dir)) {
                 llama_wv_fastpath_config wcfg;
                 wcfg.mode             = cparams.wv_fastpath_mode;

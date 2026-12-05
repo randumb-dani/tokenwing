@@ -46,6 +46,10 @@ public:
     // Inspect directory for Qwen4 WV-v6.4 or NVFP4 checkpoint markers (<1 ms).
     static bool is_qwen4_wv_dir(const std::string & dir);
 
+    // Resolve a CLI/GGUF-metadata wv_model_dir (including relative paths like ".") against gguf_path's folder,
+    // or auto-detect the sibling WV checkpoint when gguf_path itself sits inside a WV directory.
+    static std::string resolve_model_dir(const std::string & candidate, const std::string & gguf_path);
+
     // Dynamically load wv_runtime_core (ABI v5), ingest weights from cfg.model_dir, and finalize wv_q4 engine.
     bool init(const llama_wv_fastpath_config & cfg, std::string * out_err = nullptr);
 

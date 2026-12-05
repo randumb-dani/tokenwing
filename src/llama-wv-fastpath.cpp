@@ -1034,6 +1034,34 @@ bool llama_wv_fastpath::is_qwen4_wv_dir(const std::string & dir) {
     return false;
 }
 
+std::string llama_wv_fastpath::resolve_model_dir(const std::string & candidate, const std::string & gguf_path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path gguf_parent = gguf_path.empty() ? fs::path() : fs::path(gguf_path).parent_path();
+
+    if (!candidate.empty()) {
+        fs::path p(candidate);
+        if (p.is_relative() && !gguf_parent.empty()) {
+            const fs::path rel = fs::weakly_canonical(gguf_parent / p, ec);
+            if (!ec && is_qwen4_wv_dir(rel.string())) {
+                return rel.string();
+            }
+            const fs::path joined = (gguf_parent / p).lexically_normal();
+            if (is_qwen4_wv_dir(joined.string())) {
+                return joined.string();
+            }
+        }
+        if (is_qwen4_wv_dir(candidate)) {
+            return candidate;
+        }
+    }
+
+    if (!gguf_parent.empty() && is_qwen4_wv_dir(gguf_parent.string())) {
+        return gguf_parent.string();
+    }
+    return candidate;
+}
+
 bool llama_wv_fastpath::init(const llama_wv_fastpath_config & cfg, std::string * out_err) {
     shutdown();
     if (cfg.mode == LLAMA_WV_FASTPATH_OFF || cfg.model_dir.empty()) {

@@ -297,6 +297,10 @@ def write_launcher_gguf(wv_dir: Path, out_gguf: Path, *, wv_format: str = "wv_v6
         b = s.encode("utf-8")
         return struct.pack("<Q", len(b)) + b
 
+    # Use portable "." when the launcher GGUF sits directly inside the WV checkpoint folder
+    # so the file works on any machine/path (e.g. when hosted on Hugging Face for 1-click download).
+    wv_meta_dir = "." if out_gguf.resolve().parent == wv_dir.resolve() else str(wv_dir.resolve())
+
     kvs = [
         ("general.architecture", GGUF_T_STRING, "qwen4exp"),
         ("general.type", GGUF_T_STRING, "model"),
@@ -305,7 +309,7 @@ def write_launcher_gguf(wv_dir: Path, out_gguf: Path, *, wv_format: str = "wv_v6
         ("qwen4exp.context_length", GGUF_T_UINT32, int(tcfg.get("max_position_embeddings", 262144))),
         ("qwen4exp.embedding_length", GGUF_T_UINT32, int(tcfg.get("hidden_size", 2048))),
         ("qwen4exp.block_count", GGUF_T_UINT32, int(tcfg.get("num_hidden_layers", 40))),
-        ("tokenwing.wv_model_dir", GGUF_T_STRING, str(wv_dir.resolve())),
+        ("tokenwing.wv_model_dir", GGUF_T_STRING, wv_meta_dir),
         ("tokenwing.wv_format", GGUF_T_STRING, wv_format),
         ("tokenizer.ggml.model", GGUF_T_STRING, "gpt2"),
         ("tokenizer.ggml.pre", GGUF_T_STRING, "qwen35"),

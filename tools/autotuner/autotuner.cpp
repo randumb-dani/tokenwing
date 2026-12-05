@@ -160,6 +160,7 @@ struct GgufModelInfo {
     uint32_t    n_embd_ple             = 0;
     bool        has_ple                = false;
     bool        is_wv_quant            = false;
+    std::string wv_model_dir;                        // tokenwing.wv_model_dir metadata from a WV launcher GGUF
     uint64_t    total_weight_bytes     = 0;
     uint64_t    ple_bytes              = 0;
     uint64_t    routed_expert_bytes    = 0;
@@ -345,6 +346,9 @@ static GgufModelInfo inspect_gguf(const std::string & path) {
         } else if (key == "tokenwing.wv_format" || key == "general.wv_format") {
             info.is_wv_quant = true;
             if (!skip_val(skip_val, vtype)) { hdr_close(f); return info; }
+        } else if (key == "tokenwing.wv_model_dir" && vtype == 8) {
+            info.is_wv_quant = true;
+            if (!rd_str(info.wv_model_dir)) { hdr_close(f); return info; }
         } else if (ends_with(key, ".expert_count")) {
             if (!rd_u32_like(info.n_experts)) { hdr_close(f); return info; }
         } else if (ends_with(key, ".expert_used_count")) {
@@ -1164,23 +1168,32 @@ static GgufModelInfo inspect_wv_dir(const std::string & dir) {
     info.n_embd_ple         = find_u32("per_layer_input_dim", 256u);
     info.has_ple            = info.n_embd_ple > 0;
 
-    uint64_t total_st = 0, ple_st = 0;
+    uint64_t non_ple_st = 0, ple_q4_st = 0, ple_other_st = 0;
     for (const auto & entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         const std::string fn = entry.path().filename().string();
         if (fn.size() >= 12 && fn.compare(fn.size() - 12, 12, ".safetensors") == 0) {
             const uint64_t sz = entry.file_size(ec);
-            total_st += sz;
-            if (fn.find("ple") != std::string::npos || fn.find("per_layer") != std::string::npos) {
-                ple_st += sz;
+            if (fn.find("vision") != std::string::npos) {
+                continue; // optional vision encoder is not part of the text WV VRAM footprint
+            }
+            if (fn.find("ple_q4") != std::string::npos) {
+                ple_q4_st += sz;
+            } else if (fn.find("ple") != std::string::npos || fn.find("per_layer") != std::string::npos) {
+                ple_other_st += sz;
+            } else {
+                non_ple_st += sz;
             }
         }
     }
+    // Prefer ple_q4_0.safetensors when both ple_q4_0 and ple_q8_0 exist (wv_runtime_core only maps ple_q4_0).
+    const uint64_t ple_st = ple_q4_st > 0 ? ple_q4_st : ple_other_st;
+    const uint64_t total_st = non_ple_st + ple_st;
     if (total_st == 0) return info;
     info.total_weight_bytes  = total_st;
     info.ple_bytes           = ple_st;
     if (ple_st > 0) info.has_ple = true;
-    const uint64_t non_ple   = total_st > ple_st ? (total_st - ple_st) : total_st;
+    const uint64_t non_ple   = non_ple_st > 0 ? non_ple_st : total_st;
     // Approximate dense trunk (~18%) vs routed experts (~82%) for WV safetensors when per-tensor index isn't parsed.
     info.dense_trunk_bytes   = (non_ple * 18ull) / 100ull;
     info.routed_expert_bytes = non_ple - info.dense_trunk_bytes;
@@ -1190,6 +1203,60 @@ static GgufModelInfo inspect_wv_dir(const std::string & dir) {
     }
     info.parsed = true;
     return info;
+}
+
+static bool is_wv_checkpoint_dir(const std::filesystem::path & dir) {
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return false;
+    return std::filesystem::is_regular_file(dir / "embed_head_global.safetensors", ec) ||
+           std::filesystem::is_regular_file(dir / "model_layer_00.safetensors", ec);
+}
+
+// Resolve a WV checkpoint directory from explicit --wv-model-dir, a launcher GGUF's tokenwing.wv_model_dir
+// (including portable "." relative to the GGUF's folder), or sibling WV safetensors next to model_file.
+static std::string resolve_wv_dir_for_model(
+        const std::string & model_file,
+        const std::string & explicit_wv_dir,
+        const GgufModelInfo & gguf_info) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!explicit_wv_dir.empty()) return explicit_wv_dir;
+    const fs::path parent = model_file.empty() ? fs::path() : fs::path(model_file).parent_path();
+    if (!gguf_info.wv_model_dir.empty()) {
+        fs::path cand(gguf_info.wv_model_dir);
+        if (cand.is_relative() && !parent.empty()) {
+            const fs::path joined = (parent / cand).lexically_normal();
+            if (is_wv_checkpoint_dir(joined)) return joined.string();
+        }
+        if (is_wv_checkpoint_dir(cand)) return cand.string();
+    }
+    if (!parent.empty() && is_wv_checkpoint_dir(parent)) {
+        return parent.string();
+    }
+    return "";
+}
+
+// Choose a large (>=64 MiB) sibling safetensors file for Direct-I/O storage probing when model_file is a tiny
+// (~15 MB) vocab-only .wv-launcher.gguf so storage bandwidth/latency is still measured on the real drive.
+static std::string pick_storage_probe_file(const std::string & model_file, const std::string & wv_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const uint64_t cur_sz = model_file.empty() ? 0 : fs::file_size(model_file, ec);
+    if (cur_sz >= (64ull << 20) || wv_dir.empty()) return model_file;
+    std::string best = model_file;
+    uint64_t best_sz = cur_sz;
+    for (const auto & entry : fs::directory_iterator(wv_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string fn = entry.path().filename().string();
+        if (fn.size() >= 12 && fn.compare(fn.size() - 12, 12, ".safetensors") == 0) {
+            const uint64_t sz = entry.file_size(ec);
+            if (sz > best_sz) {
+                best_sz = sz;
+                best = entry.path().string();
+            }
+        }
+    }
+    return best;
 }
 
 // Step 1: 3-Pool QSA KV Metadata Decomposition for Qwen4 / QFN (GDN + QSA).
@@ -2005,7 +2072,50 @@ static int run_self_test() {
         }
     }
 
-    printf("{\"self_test\": \"PASS\", \"ext0_piece_kib\": %zu, \"fixtures\": 11}\n", gi.piece_bytes >> 10);
+    // Fixture 12: Portable vocab-only .wv-launcher.gguf (tokenwing.wv_model_dir=".") auto-resolves sibling WV dir
+    // and ignores unused ple_q8_0.safetensors / vision_swz8.safetensors when ple_q4_0.safetensors is present.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path wv_tmp = fs::temp_directory_path(ec) / "tw_autotuner_wv_launcher_test";
+        fs::remove_all(wv_tmp, ec);
+        fs::create_directories(wv_tmp, ec);
+        auto write_bytes = [](const fs::path & p, size_t n) {
+            std::ofstream f(p, std::ios::binary);
+            std::vector<char> z(n, 0);
+            f.write(z.data(), (std::streamsize) z.size());
+        };
+        write_bytes(wv_tmp / "embed_head_global.safetensors", 4096);
+        write_bytes(wv_tmp / "model_layer_00.safetensors", 8192);
+        write_bytes(wv_tmp / "ple_q4_0.safetensors", 16384);
+        write_bytes(wv_tmp / "ple_q8_0.safetensors", 32768);
+        write_bytes(wv_tmp / "vision_swz8.safetensors", 65536);
+
+        // Write minimal GGUF v3 header with tokenwing.wv_model_dir = "." and 0 tensors.
+        const fs::path launcher = wv_tmp / "model.wv-launcher.gguf";
+        {
+            std::ofstream f(launcher, std::ios::binary);
+            auto put_u32 = [&](uint32_t v) { f.write((const char *) &v, 4); };
+            auto put_u64 = [&](uint64_t v) { f.write((const char *) &v, 8); };
+            auto put_str = [&](const std::string & s) { put_u64(s.size()); f.write(s.data(), (std::streamsize) s.size()); };
+            f.write("GGUF", 4); put_u32(3); put_u64(0); put_u64(2);
+            put_str("general.architecture"); put_u32(8); put_str("qwen4exp");
+            put_str("tokenwing.wv_model_dir"); put_u32(8); put_str(".");
+            std::vector<char> pad(128, 0); f.write(pad.data(), (std::streamsize) pad.size());
+        }
+        const GgufModelInfo g_l = inspect_gguf(launcher.string());
+        const std::string resolved = resolve_wv_dir_for_model(launcher.string(), "", g_l);
+        const GgufModelInfo g_wv = inspect_wv_dir(resolved);
+        fs::remove_all(wv_tmp, ec);
+        if (g_l.wv_model_dir != "." || resolved.empty() || !g_wv.parsed ||
+                g_wv.ple_bytes != 16384 || g_wv.total_weight_bytes != (4096 + 8192 + 16384)) {
+            fprintf(stderr, "autotuner self-test FAIL: portable WV launcher inspection (ple=%llu total=%llu)\n",
+                    (unsigned long long) g_wv.ple_bytes, (unsigned long long) g_wv.total_weight_bytes);
+            return 1;
+        }
+    }
+
+    printf("{\"self_test\": \"PASS\", \"ext0_piece_kib\": %zu, \"fixtures\": 12}\n", gi.piece_bytes >> 10);
     return 0;
 }
 
@@ -2077,9 +2187,15 @@ int main(int argc, char ** argv) {
     for (const auto & g : igpu_devs) runs_on_gpu = runs_on_gpu || g.second >= 24576;
 
     // 1. Metadata + synchronized multi-pass Direct-I/O storage curve (measures knee io_threads, OS io_cpu_cores, and 8K/32K KV Direct-I/O).
-    const GgufModelInfo gm = !wv_dir.empty() ? inspect_wv_dir(wv_dir) : inspect_gguf(file);
+    GgufModelInfo gm = !wv_dir.empty() ? inspect_wv_dir(wv_dir) : inspect_gguf(file);
+    const std::string effective_wv_dir = resolve_wv_dir_for_model(file, wv_dir, gm);
+    if (!effective_wv_dir.empty() && wv_dir.empty()) {
+        const GgufModelInfo wv_gm = inspect_wv_dir(effective_wv_dir);
+        if (wv_gm.parsed) gm = wv_gm;
+    }
     const size_t piece = gm.piece_bytes;
-    const StorageProbe sp = probe_storage(file, piece, phys);
+    const std::string probe_file = pick_storage_probe_file(file, effective_wv_dir);
+    const StorageProbe sp = probe_storage(probe_file, piece, phys);
     const int io = sp.io_threads;
 
     // 2. Initialize CPU backend via registry proc addresses (links cleanly under both GGML_BACKEND_DL=ON and OFF).
