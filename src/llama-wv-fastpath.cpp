@@ -26,6 +26,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -539,12 +540,32 @@ struct WvCoreApi {
         std::vector<std::string> cands;
         if (!explicit_path.empty()) cands.push_back(explicit_path);
         if (const char * env = std::getenv("WV_RUNTIME_LIB"); env && env[0]) cands.push_back(env);
+        std::filesystem::path exe_dir;
 #ifdef _WIN32
+        char exe_buf[MAX_PATH] = {};
+        if (DWORD n = GetModuleFileNameA(nullptr, exe_buf, MAX_PATH); n > 0 && n < MAX_PATH) {
+            exe_dir = std::filesystem::path(exe_buf).parent_path();
+        }
+        if (!exe_dir.empty()) {
+            cands.push_back((exe_dir / "wv_runtime_core.dll").string());
+        }
         cands.push_back("wv_runtime_core.dll");
         cands.push_back("bin\\wv_runtime_core.dll");
 #elif defined(__APPLE__)
         cands.push_back("libwv_runtime_core.dylib");
+        cands.push_back("wv_runtime_core.dylib");
 #else
+        char exe_buf[4096] = {};
+        if (ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1); n > 0) {
+            exe_buf[n] = '\0';
+            exe_dir = std::filesystem::path(exe_buf).parent_path();
+        }
+        if (!exe_dir.empty()) {
+            cands.push_back((exe_dir / "wv_runtime_core.so").string());
+            cands.push_back((exe_dir / "libwv_runtime_core.so").string());
+        }
+        cands.push_back("wv_runtime_core.so");
+        cands.push_back("./wv_runtime_core.so");
         cands.push_back("libwv_runtime_core.so");
         cands.push_back("./libwv_runtime_core.so");
 #endif
