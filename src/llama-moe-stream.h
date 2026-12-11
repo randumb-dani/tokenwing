@@ -166,6 +166,10 @@ struct llama_moe_stream_p1 {
     std::vector<uint8_t> state_cpu_layer;   // per layer, 1 = a recurrent layer on the CPU device
     bool        cpu_small_ops  = false;   // the expert pick on the kept groups, CONCAT split (same bits)
     bool        fused_route    = false;   // the grouped expert selection (router and guesses) as one ggml_moe_group_topk op
+    float       route_prior    = 0.0f;    // --moe-stream-route-prior LAMBDA: a one-token decode call's top-k sees the router's scores with
+                                          //       LAMBDA added to every expert the engine holds (the VRAM pool's, or a RAM slot ready or
+                                          //       being read), so the picks move toward the experts that need no read; the weights stay the
+                                          //       router's own and the output differs from the run without it. 0 = off
     bool        slot_check     = true;    // a pair with no RAM slot stops the run (one-wave calls; every pair once over a
                                           //       ubatch's waves); false = off (emergency only)
     bool        wave_plan      = false;   // a multi-wave call's waves come from a plan built once at wave 0
@@ -3458,6 +3462,10 @@ struct llama_moe_stream {
     void   remap_a(llama_moe_stream_layer & sl, const int32_t * ids, int64_t n, int64_t n_tok, int32_t wave, int64_t t_op0);
     int64_t remap_b(llama_moe_stream_layer & sl, const int32_t * ids, const int32_t * pred, int64_t n, int64_t n_tok, int32_t wave,
             int32_t * out_slots, int64_t t_op0);
+    // --moe-stream-route-prior: the op's work under one short lock - dst[e] = src[e] + (route_held_locked(e) ? lambda : 0)
+    // for a decode call, the scores copied through in any other call
+    void   route_prior(llama_moe_stream_layer & sl, const float * src, float * dst, int64_t n);
+    bool   route_held_locked(const llama_moe_stream_layer & sl, int32_t e) const;   // mtx held
     // llama_context::decode() calls this at the end of every call, after the graph has run on the host (the CPU
     // splits run synchronously inside the graph compute) and before anything reads the counters: every layer's overlap wait
     // and the lateness of the word's not-READY experts are booked to the call that had them, not to the next one
@@ -3688,6 +3696,9 @@ void llama_moe_stream_remap3(ggml_tensor * dst, const ggml_tensor * a, const ggm
                              int ith, int nth, void * userdata);
 // The ids of the VRAM expert pool's device pass (the slot of a VRAM-held expert, else zero slice j of the token's row)
 void llama_moe_stream_remap_vram(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
+// --moe-stream-route-prior LAMBDA: the router's scores with LAMBDA added to every expert this layer's engine holds - a =
+// the probs [n_expert, 1] (F32), dst the biased scores the top-k reads; not a decode call: dst = a. userdata = the layer
+void llama_moe_stream_route_prior(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
 // The early guess of a two-layer lead (role 1 of llama_moe_stream_wave)
 void llama_moe_stream_pred2(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
 

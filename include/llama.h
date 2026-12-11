@@ -456,6 +456,12 @@ extern "C" {
                                                 //      CONCAT split over the threads (same output)
         int32_t      moe_stream_fused_route;    // 1 = the grouped expert selection of the routers and the guesses is
                                                 //      one ggml_moe_group_topk op instead of the argsort chain, 0 = off
+        float        moe_stream_route_prior;    // LAMBDA in (0, 16]: with --moe-stream, a one-token decode call's expert pick
+                                                //      (top-k) sees the router's scores with this added to every expert the
+                                                //      engine holds (the VRAM pool's, or a RAM slot ready or being read), so
+                                                //      the picks move toward the experts that need no read; the weights stay
+                                                //      the router's own and the output differs from the run without it.
+                                                //      0 = off (default)
         int32_t      moe_stream_slot_check;     // 1 = an expert pair with no RAM slot stops the run instead of adding 0
                                                 //      (default); 0 = off (emergency only)
         int32_t      moe_stream_wave_plan;      // 1 = a multi-wave ubatch's waves come from a plan built at its

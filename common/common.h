@@ -858,6 +858,8 @@ struct common_params {
     int32_t     moe_stream_prompt_values = 0;     // 1 = policy decay counts a prompt's expert uses as decode words
     std::string moe_stream_chance_model = "";     // probability table for the 1-ahead reads, "" = off
     float       moe_stream_read_threshold = 0.0f; // 0 = 0.3
+    float       moe_stream_route_prior = 0.0f;    // --moe-stream-route-prior: LAMBDA in (0, 16] a held expert's score gains
+                                                  //      in a one-token decode call's pick; 0 = off (the output changes when on)
     int32_t     moe_stream_cpu_skip_zero = 0;     // 1 = write 0 for the waves' zero slices instead of computing them
     int32_t     moe_stream_cpu_x4        = 0;     // 4-row MXFP4 kernel (same bits): 0 off, 1 256-bit, 2 512-bit registers
     int32_t     moe_stream_cpu_x4_pf     = -1;    // its prefetch: -1 the next 4-row group, 0 none, N blocks ahead in the row

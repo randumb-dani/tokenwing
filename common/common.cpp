@@ -1871,6 +1871,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.moe_stream_cpu_down_scale   = params.moe_stream_cpu_down_scale;
     mparams.moe_stream_cpu_small_ops    = params.moe_stream_cpu_small_ops;
     mparams.moe_stream_fused_route      = params.moe_stream_fused_route;
+    mparams.moe_stream_route_prior      = params.moe_stream_route_prior;
     mparams.moe_stream_slot_check       = params.moe_stream_slot_check;
     mparams.moe_stream_wave_plan        = params.moe_stream_wave_plan;
     mparams.moe_stream_wave_victim      = params.moe_stream_wave_victim;

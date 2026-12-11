@@ -2697,6 +2697,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     __func__, n_cpu, n_recr, list.empty() ? "none" : list.c_str());
         }
         p1.fused_route         = params.moe_stream_fused_route == 1;
+        p1.route_prior         = params.moe_stream_route_prior;   // a NaN or a negative value reads as 0 in the graph's gate
         p1.slot_check          = params.moe_stream_slot_check != 0;
         p1.wave_plan           = params.moe_stream_wave_plan == 1;
         p1.wave_victim         = params.moe_stream_wave_victim > 0 || (params.moe_stream_wave_victim < 0 && params.moe_stream_prefill_fast == 1);
@@ -4945,6 +4946,7 @@ llama_model_params llama_model_default_params() {
         /*.moe_stream_cpu_down_scale   =*/ 0,   // the down-input scale step everywhere, as before
         /*.moe_stream_cpu_small_ops    =*/ 0,   // the full sort and the plane split, as before
         /*.moe_stream_fused_route      =*/ 0,   // the argsort chain, as before
+        /*.moe_stream_route_prior      =*/ 0.0f,   // off (the picks are the router's own)
         /*.moe_stream_slot_check       =*/ 1,   // on
         /*.moe_stream_wave_plan        =*/ 0,   // off
         /*.moe_stream_wave_victim      =*/ -1,  // auto (on with prefill_fast)

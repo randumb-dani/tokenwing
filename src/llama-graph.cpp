@@ -2758,9 +2758,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     // select experts
     if (selected_experts == nullptr) {
+        // --moe-stream-route-prior LAMBDA: in a one-token decode call the top-k reads the router's scores with LAMBDA added
+        // to every expert the engine holds (the VRAM pool's, or a RAM slot ready or being read), so the picks move toward
+        // the experts that need no read and a reply loses fewer of its stalls. The weights below are gathered from the
+        // unbiased probs, so they stay the router's own. The output differs from the run without the flag; not a streamed
+        // layer, not one token, or scores the op cannot read: the plain chain, as before.
+        ggml_tensor * probs_topk = probs;
+        if (mstream != nullptr && mstream->p1.route_prior > 0.0f && n_tokens == 1 &&
+                arch != LLM_ARCH_LLAMA4 && arch != LLM_ARCH_GROVEMOE &&
+                probs->type == GGML_TYPE_F32 && ggml_is_contiguous(probs) && mstream->layer(il) != nullptr) {
+            probs_topk = ggml_map_custom1(ctx0, probs, llama_moe_stream_route_prior, 1, mstream->layer(il));
+            cb(probs_topk, "ffn_moe_probs_prior", il);
+        }
         // The logits were not passed here, so llama4 selected its experts from a null tensor
         // (the segfault of test-llama-archs) and grovemoe took sigmoid(probs) instead of sigmoid(logits)
-        selected_experts = build_moe_topk(probs, logits, exp_probs_b, n_expert, n_expert_used, il);
+        selected_experts = build_moe_topk(probs_topk, logits, exp_probs_b, n_expert, n_expert_used, il);
     }
 
     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {

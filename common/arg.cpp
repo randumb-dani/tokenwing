@@ -1196,6 +1196,10 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         off("--moe-stream-correction", "--moe-stream (the guess it corrects is the streaming engine's)");
         params.moe_stream_correction.clear();
     }
+    if (params.moe_stream_route_prior > 0.0f && params.moe_stream.empty()) {
+        off("--moe-stream-route-prior", "--moe-stream (the picks it biases are the streaming engine's)");
+        params.moe_stream_route_prior = 0.0f;
+    }
     // --moe-stream-gpu-layers-device: its layers are the whole-layer list (in the order named), its devices the places of their experts
     // (with an "auto" the engine picks the layers at load: the list stays empty, the named layers are read from the device list there)
     if (!params.moe_stream_gpu_layers_device.empty()) {
@@ -4376,6 +4380,23 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 return;
             }
             params.moe_stream_read_threshold = v;
+        }
+    ).set_internal());
+    add_opt(common_arg(
+        {"--moe-stream-route-prior"}, "L",
+        "lossy: with --moe-stream, a one-token decode call's expert pick (top k) sees the router's scores with L added to "
+        "every expert the engine holds (the VRAM pool's, or a RAM slot ready or being read), so the picks move toward the "
+        "experts that need no read and a reply loses fewer of its stalls; the weights stay the router's own (they are "
+        "gathered from the unbiased probabilities), so only the picks change and the output differs from the run without "
+        "it. L is on the scale of the router's scores (the gating's probabilities, e.g. in (0, 1) for a sigmoid router), "
+        "in (0, 16] (default: 0 = off)",
+        [](common_params & params, const std::string & value) {
+            const float v = std::stof(value);
+            if (!(v > 0.0f && v <= 16.0f)) {   // ignored with a warning, the default stays
+                LOG_WRN("--moe-stream-route-prior must be in (0, 16] - ignored, the default stays\n");
+                return;
+            }
+            params.moe_stream_route_prior = v;
         }
     ).set_internal());
     add_opt(common_arg(

@@ -3716,6 +3716,12 @@ llama_moe_stream::llama_moe_stream(
             pr_on ? "on" : "off",
             p1.cpu_state_inplace ? "on" : "off", p1.cpu_small_ops ? "on" : "off");
 
+    if (p1.route_prior > 0.0f) {
+        fprintf(stderr, "%s: --moe-stream-route-prior %.4g: a one-token decode call's expert pick sees the router's scores with "
+                "this added to every expert the engine holds (the VRAM pool's, or a RAM slot ready or being read), so the picks "
+                "move toward the experts that need no read - the output differs from the run without it\n", __func__, p1.route_prior);
+    }
+
     // process-wide ggml-cpu choices (with two models in one process the last one set wins); both give the same
     // bits as the defaults. ggml-cpu takes one snapshot of them per graph compute.
     llama_cpu_moe_api()->set_mxfp4_kernel(p1.cpu_x4, p1.cpu_x4_pf);
@@ -13799,6 +13805,44 @@ int64_t llama_moe_stream::remap_b(llama_moe_stream_layer & sl, const int32_t * i
     return t_op0;
 }
 
+// --moe-stream-route-prior LAMBDA: the op's work - dst[e] = src[e] + (route_held_locked(e) ? LAMBDA : 0) for a decode
+// call, the scores copied through in any other call (a prompt's last ubatch of one token, say). The lock is the op's own
+// and short: one pass over the experts, no wait inside it.
+void llama_moe_stream::route_prior(llama_moe_stream_layer & sl, const float * src, float * dst, int64_t n) {
+    const float lam = p1.route_prior;
+    if (lam <= 0.0f || !decode_phase) {
+        memcpy(dst, src, (size_t) n * sizeof(float));
+        return;
+    }
+    std::unique_lock<std::mutex> lock(mtx);
+    for (int64_t e = 0; e < n; e++) {
+        dst[e] = src[e] + (route_held_locked(sl, (int32_t) e) ? lam : 0.0f);
+    }
+}
+
+// Whether the engine can compute expert e of this layer now: the VRAM expert pool holds it, a RAM slot holds it READY, a
+// copy-back of it is in flight, or a read of it is in flight (the guess's, or an earlier call's). The rest would need a
+// read this call has not queued. The same states the op's start classification reads (remap_needed). mtx held.
+bool llama_moe_stream::route_held_locked(const llama_moe_stream_layer & sl, int32_t e) const {
+    if (e < 0 || e >= (int32_t) sl.n_expert) {
+        return false;
+    }
+    if (sl.vx_held(e)) {
+        return true;
+    }
+    const int32_t s = sl.expert_slot[e];
+    if (s < 0) {
+        return false;
+    }
+    if (sl.slot_state[s] == MOE_STREAM_SLOT_READY) {
+        return true;
+    }
+    if ((sl.slot_cb[s] & 1) != 0) {
+        return true;   // a copy-back from the VRAM pool in flight - no read
+    }
+    return sl.slot_state[s] == MOE_STREAM_SLOT_LOADING && sl.slot_cancel[s] == 0;   // a read in flight
+}
+
 // Append the word's scores. The LAST streamed layer's op runs after every layer of the graph has
 // written its row of the fixed host slot, so what it reads is this word's scores and not a replay of the
 // previous word's (ith == 0, wave 0, no lock of its own - see the note in llama_moe_stream_remap2).
@@ -14820,6 +14864,22 @@ void llama_moe_stream_remap_b1(ggml_tensor * dst, const ggml_tensor * a, const g
         return;
     }
     llama_moe_stream_remap_b_impl(dst, a, nullptr, userdata);
+}
+
+// --moe-stream-route-prior LAMBDA (the router's biased scores for a one-token decode call's top-k): the op of
+// build_moe_ffn, a = the router's probs [n_expert, 1], dst the biased scores; not a decode call the scores pass through
+// (route_prior). userdata = this layer's streaming state.
+void llama_moe_stream_route_prior(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata) {
+    GGML_UNUSED(nth);
+    if (ith != 0) {
+        return;
+    }
+    auto * sl = (llama_moe_stream_layer *) userdata;
+    GGML_ASSERT(a->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(a));
+    GGML_ASSERT(ggml_are_same_shape(a, dst));
+    sl->mgr->route_prior(*sl, (const float *) a->data, (float *) dst->data, ggml_nelements(a));
 }
 
 void llama_moe_stream::print_stats() const {
