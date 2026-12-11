@@ -24,16 +24,25 @@ To build one package that runs at full speed on every CPU, build the CPU code on
 
 ## NVIDIA (CUDA)
 
-Install the CUDA Toolkit first. TokenWing is built and tested with CUDA 13.4.
+Install the CUDA Toolkit first. The releases are built and tested with CUDA 13.x, which runs on Turing (GTX 16xx, RTX 20xx) and newer.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
 cmake --build build -j
 ```
 
+Maxwell, Pascal (GTX 10xx) and Volta need CUDA 12, because CUDA 13 removed them: nvcc no longer accepts `-arch=sm_61`, and the default architecture list no longer has Pascal. Build with the last release that has them, 12.9. A build made on the card is compiled for it; to build on another machine, or to pin one generation, name the compute capability, here for a GTX 1080:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61
+cmake --build build -j
+```
+
+A CUDA 12 build that does not name the card still starts on it: the default list carries `61-virtual`, PTX that the driver compiles for the card on the first start; the kernels run at about the same speed, but that first start takes longer. A CUDA 13 build does not run on these cards: its kernels are compiled for newer architectures, so the first compute fails with `no kernel image is available for execution on the device`, and the backend now says so when it finds the device. Check the toolkit version before blaming the model. The release archives come in `cuda12` and `cuda13` variants for this reason: the `cuda12` one runs on these cards.
+
 Two options save trouble:
 
-- **Build for your GPU only.** By default the kernels are compiled for several GPU generations, which takes a long time. `nvidia-smi --query-gpu=compute_cap --format=csv` prints your GPU's compute capability; pass it without the dot, for example `-DCMAKE_CUDA_ARCHITECTURES=120` for 12.0.
+- **Build for your GPU only.** By default the kernels are compiled for several GPU generations, which takes a long time. `nvidia-smi --query-gpu=compute_cap --format=csv` prints your GPU's compute capability; pass it without the dot, for example `-DCMAKE_CUDA_ARCHITECTURES=120` for 12.0, or `61` for a GTX 1080.
 - **A compiler nvcc accepts.** nvcc rejects GCC versions newer than it knows. If yours is one, point it at an older one: `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-15`.
 
 After you change the CUDA version, delete the build directory and configure it again. Its cache names the old version's libraries.

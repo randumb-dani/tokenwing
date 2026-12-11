@@ -6,7 +6,7 @@ Passing `--moe-stream model` now turns on all fast prefill, decode prediction, C
 
 ## 1. Build
 
-You need CMake, a C++ compiler and Git, and for an NVIDIA card the CUDA Toolkit 13.x.
+You need CMake, a C++ compiler and Git, and for an NVIDIA card the CUDA Toolkit 13.x. A Maxwell, Pascal (GTX 10xx) or Volta card needs the `cuda12` release archive, or a build with CUDA 12.x: CUDA 13 no longer compiles for it, and the `cuda13` archive does not run there. See [Building](building.md#nvidia-cuda).
 
 ```bash
 git clone https://github.com/runmyai/tokenwing && cd tokenwing
@@ -14,7 +14,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
 cmake --build build -j
 ```
 
-For a PC without an NVIDIA card leave out `-DGGML_CUDA=ON`. [Building](building.md) covers AMD and Windows, and the options that shorten the build, such as building for your GPU only. The programs are in `build/bin/`. If you downloaded a release zip instead, use the path of its `llama-server` where the commands below say `./build/bin/llama-server`.
+For a PC without an NVIDIA card leave out `-DGGML_CUDA=ON`. [Building](building.md) covers AMD and Windows, and the options that shorten the build, such as building for your GPU only. The programs are in `build/bin/`. If you downloaded a release archive instead, use the path of its `llama-server` where the commands below say `./build/bin/llama-server`; take the `cuda13` archive on Turing and newer, and the `cuda12` one on Maxwell, Pascal or Volta.
 
 The commands assume a CUDA 13 build. If you build with CUDA 12, change `--moe-stream-async-h2d 1` to `--moe-stream-async-h2d 0` in them.
 

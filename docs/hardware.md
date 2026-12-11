@@ -23,6 +23,7 @@
 - **GPU and CPU in parallel.** VRAM experts are computed on the GPU while the CPU computes the RAM experts, and the two outputs are summed (`--moe-stream-vram-parallel`).
 - **Prompts.** Large waves of a long prompt run their expert matmuls on the GPU: the wave's experts are copied from RAM to VRAM over PCIe and computed there (`--moe-stream-gpu-waves`). VRAM lending for prompts (`--moe-stream-vram-lend-prompt`) lets a prompt borrow VRAM from the expert cache. It made long prompts slower on small GPUs, so it is a switch.
 - **NVIDIA and AMD.** AMD GPUs build the same source as the CUDA backend, through HIP.
+- **Older NVIDIA cards.** Maxwell, Pascal (GTX 10xx) and Volta work with a CUDA 12 build; CUDA 13 cannot compile for them, and a CUDA 13 binary fails on them at the first compute. They have no tensor cores, and sm_61's native FP16 is slow, so the tensor-core and fast-FP16 kernels are compiled out on Pascal and those steps use their plain CUDA versions. That costs speed, not output: the fused prefill and sparse-attention kernels each have a scalar path there, and quantized matmul uses the `__dp4a` instruction that sm_61 has. On a GTX 1080 the engine runs with the same settings; the VRAM cache and `--moe-stream model` still fit to the 8 GB.
 
 ### CPU
 
@@ -33,7 +34,7 @@
 ## 2. Supported hardware
 
 - **Operating systems:** Windows and Linux. macOS on Apple Silicon comes after launch.
-- **GPUs:** NVIDIA and AMD, one or several, or no GPU (CPU only).
+- **GPUs:** NVIDIA (the CUDA 13 releases run on Turing and newer; Maxwell, Pascal and Volta need a CUDA 12 build) and AMD, one or several, or no GPU (CPU only).
 - **CPUs:** x86 and ARM (ARM builds are untested).
 
 ## 3. Speed-ups
