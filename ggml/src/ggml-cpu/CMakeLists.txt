@@ -66,6 +66,13 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
     target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
     target_include_directories(${GGML_CPU_NAME} PRIVATE . ggml-cpu)
 
+    if (MSVC)
+        # ggml-cpu.c declares C11 atomics (_Atomic), which cl rejects without this flag. The directory-level
+        # option in ggml/CMakeLists.txt is written with a COMPILE_LANGUAGE generator expression, and the Visual
+        # Studio generator drops those when a target mixes C and C++ sources; cl accepts the flag for both.
+        target_compile_options(${GGML_CPU_NAME} PRIVATE /experimental:c11atomics)
+    endif()
+
     if (APPLE AND GGML_ACCELERATE)
         find_library(ACCELERATE_FRAMEWORK Accelerate)
         if (ACCELERATE_FRAMEWORK)

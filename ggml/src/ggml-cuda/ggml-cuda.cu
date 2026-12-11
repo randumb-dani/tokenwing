@@ -417,6 +417,15 @@ static ggml_cuda_device_info ggml_cuda_init() {
         GGML_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
                       device_vram_mib);
+        // The backend has no image to launch for a card it was not compiled for (a CUDA 13 build on Maxwell,
+        // Pascal or Volta, which CUDA 13 no longer compiles for, or a build limited to newer architectures).
+        // Without this line the first kernel launch fails with a bare "no kernel image is available" error.
+        if (ggml_cuda_highest_compiled_arch(info.devices[id].cc) < 0) {
+            GGML_LOG_ERROR("  Device %d (%s) has compute capability %d.%d, which this build has no kernels for: "
+                           "kernel launches on it will fail. Build with a toolkit that still compiles for it "
+                           "(CUDA 12 for Maxwell, Pascal and Volta) and -DCMAKE_CUDA_ARCHITECTURES=%d.\n",
+                           id, prop.name, prop.major, prop.minor, 10*prop.major + prop.minor);
+        }
         std::string device_name(prop.name);
         if (device_name == "NVIDIA GeForce MX450") {
             turing_devices_without_mma.push_back({ id, device_name });
